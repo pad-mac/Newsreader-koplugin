@@ -1,7 +1,8 @@
 # Changelog
 
-To release a version: set it in `newsreader.koplugin/_meta.lua`, add its section here, commit, then push a
-tag `vX.Y.Z`. The workflow builds `newsreader.koplugin-vX.Y.Z.zip` and publishes the release.
+To release a version: set it in `newsreader.koplugin/_meta.lua`, add its section here and commit; then on
+GitHub, Actions → Release → Run workflow (or push a tag `vX.Y.Z`). The workflow builds
+`newsreader.koplugin-vX.Y.Z.zip` and publishes the release.
 
 ## 0.1.0
 

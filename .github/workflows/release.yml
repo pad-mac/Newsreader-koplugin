@@ -1,8 +1,11 @@
-# A version tag (v0.1.0) builds the plugin's zip and publishes it as a release, with that version's notes
-# from CHANGELOG.md.
+# Publishes a release: the plugin folder as newsreader.koplugin-vX.Y.Z.zip, with that version's notes from
+# CHANGELOG.md. Start it either way:
+#   - Actions → Release → Run workflow (takes the version from newsreader.koplugin/_meta.lua, makes the tag)
+#   - or push a tag vX.Y.Z yourself
 name: Release
 
 on:
+  workflow_dispatch:
   push:
     tags: ['v*']
 
@@ -15,28 +18,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check that _meta.lua carries the tag's version
+      - name: The version
+        id: version
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          grep -q "version = \"$v\"" newsreader.koplugin/_meta.lua \
-            || { echo "::error::newsreader.koplugin/_meta.lua does not say version = \"$v\""; exit 1; }
+          meta=$(sed -n 's/.*version = "\([^"]*\)".*/\1/p' newsreader.koplugin/_meta.lua)
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            v="${GITHUB_REF_NAME#v}"
+            [ "$v" = "$meta" ] || { echo "::error::the tag says $v, _meta.lua says $meta"; exit 1; }
+          else
+            v="$meta"
+          fi
+          echo "v=$v" >> "$GITHUB_OUTPUT"
 
       - name: Zip the plugin folder
-        run: zip -r "newsreader.koplugin-${GITHUB_REF_NAME}.zip" newsreader.koplugin -x '*.DS_Store'
+        run: zip -r "newsreader.koplugin-v${{ steps.version.outputs.v }}.zip" newsreader.koplugin -x '*.DS_Store'
 
       - name: Take the version's notes from CHANGELOG.md
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          awk -v v="$v" '
+          awk -v v="${{ steps.version.outputs.v }}" '
             /^## / { on = ($2 == v) ; next }
             on { print }
           ' CHANGELOG.md > notes.md
-          [ -s notes.md ] || echo "News Reader for KOReader ${v}" > notes.md
+          [ -s notes.md ] || echo "News Reader for KOReader ${{ steps.version.outputs.v }}" > notes.md
           cat notes.md
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "newsreader.koplugin-${GITHUB_REF_NAME}.zip" \
-            --title "News Reader ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          v="${{ steps.version.outputs.v }}"
+          gh release create "v$v" "newsreader.koplugin-v$v.zip" --target "$GITHUB_SHA" \
+            --title "News Reader $v" --notes-file notes.md
