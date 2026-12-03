@@ -4,6 +4,7 @@ local Blitbuffer = require("ffi/blitbuffer")
 local Device = require("device")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
+local Guard = require("newsreader/guard")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local IconWidget = require("ui/widget/iconwidget")
@@ -100,8 +101,14 @@ local Picture = Widget:extend{
 function Picture:getSize() return Geom:new{ w = self.width, h = self.height } end
 function Picture:paintTo(bb, x, y)
     self.dimen = Geom:new{ x = x, y = y, w = self.width, h = self.height }
-    local img = self.path and Images.render(self.path, self.width, self.height,
-        { radius = self.radius, bg = self.bg or T.color.card, contain = self.contain, y_ratio = self.y_ratio, corners = self.corners })
+    if self.width < 1 or self.height < 1 then return end
+    -- a picture that cannot be read or drawn is left out (logged), the card around it stays
+    local img
+    if self.path then
+        local ok, r = Guard.quiet("drawing a picture", Images.render, self.path, self.width, self.height,
+            { radius = self.radius, bg = self.bg or T.color.card, contain = self.contain, y_ratio = self.y_ratio, corners = self.corners })
+        img = ok and r or nil
+    end
     if img then
         if Screen.sw_dithering then
             bb:ditherblitFrom(img, x, y, 0, 0, self.width, self.height)

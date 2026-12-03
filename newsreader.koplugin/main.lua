@@ -28,10 +28,12 @@ local NewsReader = WidgetContainer:extend{
 local started = false   -- the News Reader was shown once since KOReader started (for "open when KOReader starts")
 
 -- the plugin's own modules (its folder is on the path from here on)
-local Api, Article, HL, Store, Sync, View, W
+local Api, Article, Guard, HL, Store, Sync, View, W
 
-local function loadModules(path)
+local function loadModules(plugin)
     if Api then return end
+    Guard = require("newsreader/guard")
+    Guard.version = plugin.version or "?"
     Api = require("newsreader/api")
     Article = require("newsreader/article")
     HL = require("newsreader/highlights")
@@ -39,13 +41,18 @@ local function loadModules(path)
     Sync = require("newsreader/sync")
     View = require("newsreader/ui/view")
     W = require("newsreader/ui/widgets")
-    W.plugin_path = path
+    W.plugin_path = plugin.path
     View.openSignIn = function() NewsReader.signInDialog() end
     View.openSettings = function(view) NewsReader.settingsDialog(view) end
 end
 
+--- fn once there is a connection (at once when there is one; after KOReader turned Wi-Fi on otherwise).
+local function online(fn)
+    NetworkMgr:runWhenConnected(Guard.wrap("talking to the server", fn))
+end
+
 function NewsReader:init()
-    loadModules(self.path)
+    loadModules(self)
     self:onDispatcherRegisterActions()
     if self.ui and self.ui.document then
         -- in the reader: is this one of our articles?
@@ -58,7 +65,7 @@ function NewsReader:init()
         -- in the file browser
         if not started and Store.get("open_on_start", false) then
             started = true
-            UIManager:nextTick(function() View.show() end)
+            UIManager:nextTick(Guard.wrap("opening the News Reader", function() View.show() end))
         end
     end
     if self.ui and self.ui.menu then
@@ -93,19 +100,20 @@ function NewsReader:onNewsReaderShow()
 end
 
 function NewsReader:addToMainMenu(menu_items)
+    -- (every function in these menus is guarded: an error there shows up, KOReader keeps running)
     if self.article_id then
-        menu_items.newsreader = {
+        menu_items.newsreader = Guard.menu({ {
             text = _("News Reader"),
             sorting_hint = "main",
             sub_item_table_func = function() return self:readerMenu() end,
-        }
+        } }, _("News Reader menu"))[1]
         return
     end
-    menu_items.newsreader = {
+    menu_items.newsreader = Guard.menu({ {
         text = _("News Reader"),
         sorting_hint = "main",
         sub_item_table_func = function() return NewsReader.mainMenu() end,
-    }
+    } }, _("News Reader menu"))[1]
 end
 
 function NewsReader.mainMenu()
@@ -127,7 +135,7 @@ function NewsReader.mainMenu()
             text = _("Sign out"),
             enabled_func = function() return Api.signedIn() end,
             callback = function()
-                NetworkMgr:runWhenConnected(function() Api.logout() end)
+                online(function() Api.logout() end)
                 View.resetState()
                 View.notify(_("Signed out"))
             end,
@@ -151,7 +159,8 @@ function NewsReader.mainMenu()
             end,
             sub_item_table = (function()
                 local t = {}
-                for _, n in ipairs({ 0, 3, 6, 10 }) do
+                -- (the loop variable must not be called `_`: that is the translation function here)
+                for __, n in ipairs({ 0, 3, 6, 10 }) do
                     t[#t + 1] = {
                         text = n == 0 and _("Never") or string.format(_("Every %d page turns"), n),
                         radio = true,
@@ -170,7 +179,7 @@ function NewsReader.mainMenu()
             end,
             enabled_func = function() return Sync.pending() > 0 end,
             callback = function()
-                NetworkMgr:runWhenConnected(function()
+                online(function()
                     local sent, left = Sync.flush()
                     View.notify(left > 0 and string.format(_("Sent %d, %d still waiting"), sent, left) or string.format(_("Sent %d"), sent))
                 end)
@@ -182,7 +191,26 @@ function NewsReader.mainMenu()
                 Article.prune(30)
                 View.notify(_("Old articles removed from this device"))
             end,
+            separator = true,
         },
+        NewsReader.lastErrorItem(),
+    }
+end
+
+--- What went wrong last (the plugin's error log, newest first), to read on the device.
+function NewsReader.lastErrorItem()
+    return {
+        text = _("Show the last error"),
+        enabled_func = function() return Guard.hasErrors() end,
+        keep_menu_open = true,
+        callback = function()
+            local TextViewer = require("ui/widget/textviewer")
+            UIManager:show(TextViewer:new{
+                title = _("News Reader: errors"),
+                text = (Guard.lastErrors() or _("No errors."))
+                    .. "\n\n" .. _("This is koreader/newsreader/error.log on the device. If something keeps going wrong, send it along."),
+            })
+        end,
     }
 end
 
@@ -197,10 +225,10 @@ function NewsReader.signInDialog()
         },
         buttons = { {
             { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
-            { text = _("Sign in"), is_enter_default = true, callback = function()
+            { text = _("Sign in"), is_enter_default = true, callback = Guard.wrap(_("signing in"), function()
                 local fields = dialog:getFields()
                 UIManager:close(dialog)
-                NetworkMgr:runWhenConnected(function()
+                online(function()
                     local msg = InfoMessage:new{ text = _("Signing in…") }
                     UIManager:show(msg)
                     UIManager:forceRePaint()
@@ -220,7 +248,7 @@ function NewsReader.signInDialog()
                         View.show()
                     end
                 end)
-            end },
+            end) },
         } },
     }
     UIManager:show(dialog)
@@ -252,7 +280,7 @@ function NewsReader.settingsDialog(view)
         end } },
         { { text = pending > 0 and string.format(_("Send %d waiting changes now"), pending) or _("Nothing waiting to be sent"), enabled = pending > 0, callback = function()
             UIManager:close(dialog)
-            NetworkMgr:runWhenConnected(function()
+            online(function()
                 local sent, left = Sync.flush()
                 View.notify(left > 0 and string.format(_("Sent %d, %d still waiting"), sent, left) or string.format(_("Sent %d"), sent))
             end)
@@ -265,7 +293,7 @@ function NewsReader.settingsDialog(view)
         {
             { text = _("Sign out"), enabled = Api.signedIn(), callback = function()
                 UIManager:close(dialog)
-                NetworkMgr:runWhenConnected(function() Api.logout() end)
+                online(function() Api.logout() end)
                 View.resetState()
                 View.notify(_("Signed out"))
                 if view and View.instance == view then view:reload() end
@@ -276,7 +304,7 @@ function NewsReader.settingsDialog(view)
             end },
         },
     }
-    dialog = ButtonDialog:new{ title = _("News Reader"), title_align = "left", buttons = buttons }
+    dialog = ButtonDialog:new{ title = _("News Reader"), title_align = "left", buttons = Guard.buttons(buttons) }
     UIManager:show(dialog)
 end
 
@@ -286,9 +314,15 @@ end
 function NewsReader:takeOverBack()
     local ui = self.ui
     local plugin = self
-    ui.showFileManager = function(_ui, file, selected)
-        plugin:leaving()
-        View.showAfterReader()
+    -- (should anything here fail, KOReader's own way out still works: never stuck in the article)
+    local orig_fm = ui.showFileManager
+    ui.showFileManager = function(reader_ui, file, selected)
+        if not Guard.call(_("leaving the article"), function()
+            plugin:leaving()
+            View.showAfterReader()
+        end) then
+            return orig_fm(reader_ui, file, selected)
+        end
     end
     local back = ui.back
     if back and back.onBack then
@@ -296,7 +330,8 @@ function NewsReader:takeOverBack()
         back.onBack = function(b)
             -- inside the article (a link followed) back stays in it first
             if ui.link and ui.link.location_stack and #ui.link.location_stack > 0 then return orig(b) end
-            ui:onHome()
+            local ok = Guard.call(_("leaving the article"), function() ui:onHome() end)
+            if not ok then return orig(b) end
             return true
         end
     end
@@ -315,7 +350,7 @@ function NewsReader:onReaderReady()
     if self.first_open then
         local p = tonumber(Article.info(self.article_id).progress) or 0
         if p > 0.02 and p < 0.97 then
-            UIManager:nextTick(function() self.ui:handleEvent(Event:new("GotoPercent", p * 100)) end)
+            UIManager:nextTick(Guard.wrap(_("going to where you left the article"), function() self.ui:handleEvent(Event:new("GotoPercent", p * 100)) end))
         end
     end
 end
@@ -382,7 +417,7 @@ function NewsReader:readerMenu()
                     title = _("Tags"),
                     description = _("Separate tags with commas. They go onto the article's item in Zotero."),
                     input = table.concat(a.tags or {}, ", "),
-                    buttons = { {
+                    buttons = Guard.buttons({ {
                         { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
                         { text = _("Save"), is_enter_default = true, callback = function()
                             local tags = {}
@@ -391,14 +426,14 @@ function NewsReader:readerMenu()
                                 if t ~= "" then tags[#tags + 1] = t end
                             end
                             UIManager:close(dialog)
-                            NetworkMgr:runWhenConnected(function()
+                            online(function()
                                 local ok, r = Api.put("/api/articles/" .. id .. "/tags", { tags = #tags > 0 and tags or require("rapidjson").array({}) })
                                 if not ok then View.notify(r) return end
                                 Article.setInfo(id, { tags = r.tags })
                                 View.notify(_("Tags saved"))
                             end)
                         end },
-                    } },
+                    } }, _("saving the tags")),
                 }
                 UIManager:show(dialog)
                 dialog:onShowKeyboard()
@@ -413,7 +448,7 @@ function NewsReader:readerMenu()
             enabled_func = function() return Sync.pending() > 0 end,
             callback = function()
                 HL.diff(self.ui, id)
-                NetworkMgr:runWhenConnected(function()
+                online(function()
                     local sent, left = Sync.flush()
                     View.notify(left > 0 and string.format(_("Sent %d, %d still waiting"), sent, left) or string.format(_("Sent %d"), sent))
                 end)
@@ -424,6 +459,7 @@ function NewsReader:readerMenu()
             callback = function()
                 local a = info()
                 local url = a.finalUrl or a.url
+                if type(url) ~= "string" or url == "" then return end
                 if Device:canOpenLink() then Device:openLink(url)
                 else
                     local QRMessage = require("ui/widget/qrmessage")
@@ -449,14 +485,16 @@ function NewsReader:readerMenu()
                 lines[#lines + 1] = a.finalUrl or a.url or ""
                 UIManager:show(InfoMessage:new{ text = table.concat(lines, "\n") })
             end,
+            separator = true,
         },
+        NewsReader.lastErrorItem(),
     }
 end
 
 function NewsReader:onNewsReaderSave()
     if not self.article_id then return end
     local id = self.article_id
-    NetworkMgr:runWhenConnected(function()
+    online(function()
         local ok, err = Api.post("/api/articles/" .. id .. "/save")
         if not ok then View.notify(err) return end
         Article.setInfo(id, { saved = true, archived = false })
@@ -470,17 +508,28 @@ function NewsReader:onNewsReaderArchive()
     local id = self.article_id
     local a = Article.info(id)
     if not a.saved then View.notify(_("Only saved articles are archived")) return true end
-    NetworkMgr:runWhenConnected(function()
+    online(function()
         local ok, err = Api.post("/api/articles/" .. id .. "/archive", { archived = not a.archived })
         if not ok then View.notify(err) return end
         Article.setInfo(id, { archived = not a.archived })
         View.notify(a.archived and _("Moved back to Saved") or _("Archived"))
         if not a.archived then
             -- archived as the web app does it: the piece is done, back to the list
-            UIManager:nextTick(function() self.ui:onHome() end)
+            UIManager:nextTick(Guard.wrap(_("leaving the article"), function() self.ui:onHome() end))
         end
     end)
     return true
+end
+
+-- Every handler KOReader calls (on…) through the guard: an error is shown and logged, KOReader keeps running.
+for k, f in pairs(NewsReader) do
+    if type(k) == "string" and k:sub(1, 2) == "on" and type(f) == "function" then
+        NewsReader[k] = function(...)
+            if not Guard then return f(...) end
+            local res = { Guard.call(nil, f, ...) }
+            if res[1] then return unpack(res, 2, table.maxn(res)) end
+        end
+    end
 end
 
 return NewsReader

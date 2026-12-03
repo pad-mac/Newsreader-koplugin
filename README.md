@@ -19,6 +19,9 @@ Highlights you make there go to the server, and on to Zotero.
 3. Restart KOReader. In the file browser, open the menu → **News Reader** → **Sign in…** and enter the
    address of your News Reader and its password. Only the session is kept on the device, never the password.
 
+To update, delete the old `newsreader.koplugin` folder, unzip the new one in its place and restart KOReader.
+Your sign-in, settings and articles are kept (they live outside the plugin folder).
+
 To get there faster, turn on **Open News Reader when KOReader starts** (in the same menu or under the gear on
 Sources), or set a gesture to **News Reader** (Settings → Taps and gestures; the action is under *General*).
 
@@ -71,10 +74,16 @@ page view stay in the web app. Reader themes and fonts are KOReader's.
 - KOReader: tested with v2026.07.2; older versions are untested
 - A News Reader server, 0.9 or newer, reachable from the e-reader
 
+## If something goes wrong
+
+The plugin catches its own errors: KOReader keeps running, a short message says what went wrong, and the
+details go to `koreader/newsreader/error.log`. **News Reader → Show the last error** shows them on the device.
+When reporting a problem, that file is what helps.
+
 ## Files on the device
 
 - `koreader/settings/newsreader.lua`: server address, session and the plugin's settings
-- `koreader/newsreader/`: articles with their pictures, the picture cache, and the queue of changes waiting
-  for the server. **Remove articles not opened for 30 days** clears old ones; the server keeps everything.
+- `koreader/newsreader/`: articles with their pictures, the picture cache, the queue of changes waiting
+  for the server, and `error.log`. **Remove articles not opened for 30 days** clears old ones; the server keeps everything.
 
 Icons: [Phosphor](https://phosphoricons.com) (MIT), as in the web app.

@@ -295,6 +295,14 @@ Ask the server for an article and write it. `how` is { item = id } (a piece of a
 @return "ok:<id>" or "error:<message>"
 ]]
 function Article.fetch(how)
+    -- (runs in a child process: an error there must come back as an answer, not as silence)
+    local ok, ret = xpcall(Article.fetchNow, debug.traceback, how)
+    if ok then return ret end
+    pcall(function() require("newsreader/guard").report("opening the article (child)", ret, true) end)
+    return "error:The article could not be written to the device: " .. (tostring(ret):match("^[^\n]*") or "")
+end
+
+function Article.fetchNow(how)
     local ok, data
     if how.item then
         ok, data = Api.post("/api/items/" .. how.item .. "/open", {}, { timeout = { 30, 90 } })

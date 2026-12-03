@@ -138,7 +138,7 @@ function Cards.hero(it, width, ctx)
     local inner_w = width - 2 * BORDER
     local body_w = inner_w - S(36)
     local opened = it.opened
-    local top, pic = topPicture(it, inner_w, opened)
+    local top = topPicture(it, inner_w, opened)
     local ex = excerptW(it.summary, body_w, opened, 3)
     local body = W.column({
         titleW(it.title, body_w, opened),

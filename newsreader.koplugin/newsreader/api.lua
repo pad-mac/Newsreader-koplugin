@@ -44,13 +44,13 @@ function Api.absolute(path)
     return Store.server() .. (path:sub(1, 1) == "/" and "" or "/") .. path
 end
 
-local function headers(extra)
+local function headers(extra, no_session)
     local h = {
         ["Accept"] = "application/json",
         ["User-Agent"] = socketutil.USER_AGENT .. " NewsReaderPlugin/0.1",
     }
     local s = Store.get("session", "")
-    if s and s ~= "" then h["Cookie"] = "nr_session=" .. s end
+    if s and s ~= "" and not no_session then h["Cookie"] = "nr_session=" .. s end
     for k, v in pairs(extra or {}) do h[k] = v end
     return h
 end
@@ -71,7 +71,7 @@ function Api.request(method, path, body, opts)
     local req = {
         url = url,
         method = method,
-        headers = headers(),
+        headers = headers(nil, opts.no_session),
         sink = socketutil.table_sink(sink),
         redirect = method == "GET",
     }
@@ -124,9 +124,8 @@ function Api.login(server, password)
     server = (server or ""):gsub("%s", ""):gsub("/+$", "")
     if server == "" then return false, "Enter the address of your News Reader" end
     if not server:match("^https?://") then server = "https://" .. server end
-    Store.set("server", server)
-    Store.set("session", nil)
-    local ok, data, code, hdrs = Api.post("/api/login", { password = password }, { timeout = { 15, 30 } })
+    -- (the address and the session are kept only once the server has said yes: a typo signs nobody out)
+    local ok, data, code, hdrs = Api.post(server .. "/api/login", { password = password }, { timeout = { 15, 30 }, no_session = true })
     if not ok then
         if code == 403 then return false, "Wrong password" end
         return false, data
@@ -134,6 +133,7 @@ function Api.login(server, password)
     local cookie = hdrs and (hdrs["set-cookie"] or hdrs["Set-Cookie"]) or ""
     local token = cookie:match("nr_session=([^;,%s]+)")
     if not token then return false, "The server did not start a session" end
+    Store.set("server", server)
     Store.set("session", token)
     return true
 end

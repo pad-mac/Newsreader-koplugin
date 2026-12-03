@@ -2,6 +2,7 @@
 -- their box (as object-fit: cover) with rounded corners.
 local Blitbuffer = require("ffi/blitbuffer")
 local Api = require("newsreader/api")
+local Guard = require("newsreader/guard")
 local Store = require("newsreader/store")
 local UIManager = require("ui/uimanager")
 local ffiutil = require("ffi/util")
@@ -51,8 +52,8 @@ function Images.fetch(paths, done)
         if done then table.insert(waiting, { done = done }) end
         return
     end
-    busy = true
     Store.ensureDirs()
+    busy = true
     local pid = ffiutil.runInSubProcess(function()
         for _, p in ipairs(want) do
             local ok = Api.download(p, Images.file(p), { block = 10, total = 30 })
@@ -69,7 +70,8 @@ function Images.fetch(paths, done)
         if done then done(0) end
         return
     end
-    local function check()
+    local check
+    check = Guard.wrap("loading pictures", function()
         if not ffiutil.isSubProcessDone(pid) then
             UIManager:scheduleIn(0.25, check)
             return
@@ -97,7 +99,7 @@ function Images.fetch(paths, done)
                 for _, cb in ipairs(cbs) do cb(m) end
             end)
         end
-    end
+    end)
     UIManager:scheduleIn(0.25, check)
 end
 
@@ -165,6 +167,7 @@ function Images.render(path, w, h, opts)
     local file = Images.file(path)
     if not file or lfs.attributes(file, "mode") ~= "file" then return nil end
     w, h = math.floor(w), math.floor(h)
+    if w < 2 or h < 2 then return nil end
     local bg = opts.bg or Blitbuffer.COLOR_WHITE
     local key = table.concat({ file, w, h, opts.radius or 0, opts.contain and 1 or 0, bg:getColor8().a, opts.corners or "all" }, "|")
     tick = tick + 1

@@ -13,6 +13,7 @@ local Device = require("device")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
+local Guard = require("newsreader/guard")
 local Images = require("newsreader/images")
 local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
@@ -57,9 +58,15 @@ View.State = State
 View.instance = nil
 
 local function notify(text)
-    Notification:notify(text, Notification.SOURCE_ALWAYS_SHOW)
+    if text == nil or text == "" then return end
+    Notification:notify(tostring(text), Notification.SOURCE_ALWAYS_SHOW)
 end
 View.notify = notify
+
+--- fn once there is a connection (at once when there is one; after KOReader turned Wi-Fi on otherwise).
+local function online(fn)
+    NetworkMgr:runWhenConnected(Guard.wrap("talking to the server", fn))
+end
 
 -- ---- what each view shows -----------------------------------------------------------------------
 -- A view (a "screen") holds its state in State[...] and turns its data into entries:
@@ -674,14 +681,56 @@ end
 
 -- ---- pagination ----------------------------------------------------------------------------------------
 
-function View:buildEntries()
+--- In place of a card that could not be drawn (the error is in the log): the rest of the page stays.
+local function brokenWidget(e, w)
+    local text = W.para("This piece could not be shown here. (News Reader → Show the last error)", 14,
+        math.max(S(60), w - S(36) - 2 * S(T.size.border)), { color = C.ink2 })
+    local inner = Cards.pad(text, 14, 18, 14, 18)
+    if e.kind == "card" then return Cards.frame(inner) end
+    return inner
+end
+
+--- Each entry's builders guarded: an item the plugin cannot draw becomes a short note, not an error.
+local function protect(list, from)
+    for i = from or 1, #list do
+        local e = list[i]
+        if not e.protected then
+            e.protected = true
+            for _, key in ipairs({ "build", "compact" }) do
+                local f = e[key]
+                if f then
+                    e[key] = function(w)
+                        local ok, widget = Guard.quiet("drawing a card", f, w)
+                        if ok and type(widget) == "table" then return widget end
+                        return brokenWidget(e, w)
+                    end
+                end
+            end
+        end
+    end
+    return list
+end
+
+local function errorEntries(what)
+    return { emptyNote("This could not be shown", what .. " ran into an error. The other tabs still work. (News Reader → Show the last error)") }
+end
+
+--- The entries of the view in front (guarded: a failure becomes a note in place of the list).
+function View:listEntries()
     local scr, st = self:current()
+    local ok, list = Guard.call("listing what to show", scr.entries, self, st)
+    if not ok or type(list) ~= "table" then list = errorEntries("This list") end
+    return protect(list)
+end
+
+function View:buildEntries()
+    local _, st = self:current()
     if not st.loaded then
         self.entries = { { kind = "note", build = function(w)
             return Cards.pad(W.para(st.error or "Loading…", 15.5, w - S(48), { color = C.ink2, alignment = "center" }), 56, 24, 56, 24)
         end } }
     else
-        self.entries = scr.entries(self, st)
+        self.entries = self:listEntries()
     end
     self.pages = {}
 end
@@ -714,7 +763,7 @@ function View:paginate(n)
                     break
                 end
                 -- the new entries go after the ones there are (their measured heights are kept)
-                local fresh = scr.entries(self, st)
+                local fresh = self:listEntries()
                 for i = #self.entries + 1, #fresh do self.entries[i] = fresh[i] end
                 if start > #self.entries then break end
             else
@@ -900,7 +949,47 @@ end
 
 -- ---- drawing ---------------------------------------------------------------------------------------------
 
+local function eventWhere(event)
+    local h = tostring(event and event.handler or "")
+    if h:find("^onNRTap") then return "a tap" end
+    if h:find("^onNRHold") then return "a long press" end
+    if h == "onNRSwipe" or h == "onNRNextPage" or h == "onNRPrevPage" then return "turning the page" end
+    if h == "onNRBack" then return "going back" end
+    return nil
+end
+
+--- Everything KOReader sends the view (taps, keys, its own events) is guarded: an error is shown and logged,
+--- the view stays usable, KOReader keeps running.
+function View:handleEvent(event)
+    local res = { Guard.call(eventWhere(event), InputContainer.handleEvent, self, event) }
+    if res[1] then return res[2] end
+    return true
+end
+
+function View:paintTo(bb, x, y)
+    if Guard.call("drawing the page", InputContainer.paintTo, self, bb, x, y) then return end
+    -- the page could not be drawn: a blank screen, and the view closes (the error has been shown)
+    bb:paintRect(x, y, self.dimen.w, self.dimen.h, Blitbuffer.COLOR_WHITE)
+    if not self.giving_up then
+        self.giving_up = true
+        UIManager:nextTick(function() UIManager:close(self, "full") end)
+    end
+end
+
+--- Lay out the page in front. Should that fail, the page says so instead (and the tab bar still works).
 function View:render()
+    if Guard.call("laying out the page", self.layout, self) then return end
+    local _, st = self:current()
+    self.entries = errorEntries("This page")
+    self.pages = {}
+    st.page = 1
+    if not Guard.quiet("laying out the page", self.layout, self) then
+        self.entries = nil
+        UIManager:nextTick(function() UIManager:close(self, "full") end)
+    end
+end
+
+function View:layout()
     local _, st = self:current()
     if self[1] then self[1]:free() end
     -- the space each page has for its entries
@@ -991,7 +1080,7 @@ function View:ensureLoaded(fresh)
         st.error = "Sign in to your News Reader: the gear on Sources, or News Reader in KOReader's menu."
         return
     end
-    NetworkMgr:runWhenConnected(function()
+    online(function()
         local ok, err = scr.load(self, fresh, st)
         if ok then
             st.loaded = true
@@ -1023,18 +1112,18 @@ function View:reload()
     self.pages = {}
     self:render()
     self:refresh("partial")
-    UIManager:nextTick(function()
+    UIManager:nextTick(Guard.wrap("loading", function()
         if View.instance ~= self then return end
         self:ensureLoaded(true)
         self:rebuild("partial")
-    end)
+    end))
 end
 
 function View:refreshHome()
     local msg = InfoMessage:new{ text = "Refreshing your sources…" }
     UIManager:show(msg)
     UIManager:forceRePaint()
-    NetworkMgr:runWhenConnected(function()
+    online(function()
         Sync.flush()
         local ok, err = Api.post("/api/refresh", {}, { timeout = { 60, 120 } })
         if not ok then notify(err) end
@@ -1151,11 +1240,11 @@ end
 
 function View:onSetRotationMode()
     -- the screen changed shape: lay out anew
-    UIManager:nextTick(function()
+    UIManager:nextTick(Guard.wrap("turning the screen", function()
         if View.instance ~= self then return end
         UIManager:close(self)
         View.show()
-    end)
+    end))
 end
 View.onScreenResize = View.onSetRotationMode
 
@@ -1181,7 +1270,7 @@ function View:openArticle(how, title)
         self:openFile(file)
         return true
     end
-    Trapper:wrap(function()
+    Trapper:wrap(Guard.wrap("opening the article", function()
         local info = InfoMessage:new{ text = "Opening\n" .. U.oneLine(title or ""):sub(1, 140) .. "\n\n(tap to cancel)" }
         UIManager:show(info)
         UIManager:forceRePaint()
@@ -1205,7 +1294,7 @@ function View:openArticle(how, title)
             return
         end
         UIManager:show(InfoMessage:new{ text = err })
-    end)
+    end))
 end
 
 function View:openFile(file)
@@ -1229,7 +1318,7 @@ local function nearestWeight(w)
 end
 
 function View:setFeed(feed, patch, say)
-    NetworkMgr:runWhenConnected(function()
+    online(function()
         local ok, err = Api.patch("/api/feeds/" .. feed.id, patch)
         if not ok then notify(err) return end
         for k, v in pairs(patch) do feed[k] = v end
@@ -1245,7 +1334,7 @@ function View:itemMenu(it, feed, in_feed)
     if it then
         buttons[#buttons + 1] = { { text = "Save to the Library", callback = function()
             close()
-            NetworkMgr:runWhenConnected(function()
+            online(function()
                 local ok, r = Api.post("/api/items/" .. it.id .. "/save", {}, { timeout = { 30, 40 } })
                 if not ok then notify(r) return end
                 notify(r.pending and "Saving in the background. It will be in the Library in a moment." or (r.ok and ("Saved: " .. (r.title or "")) or ("Kept the link in the Library, but " .. (r.error or "the page could not be fetched"))))
@@ -1281,7 +1370,7 @@ function View:itemMenu(it, feed, in_feed)
     dialog = ButtonDialog:new{
         title = it and it.title or ((feed.title or "") .. "\nin the home feed:"),
         title_align = "left",
-        buttons = buttons,
+        buttons = Guard.buttons(buttons),
     }
     UIManager:show(dialog)
 end
@@ -1295,7 +1384,7 @@ function View:libraryMenu(a)
     if a.saved ~= false then
         buttons[#buttons + 1] = { { text = a.archived and "Move back to Saved" or "Archive", callback = function()
             close()
-            NetworkMgr:runWhenConnected(function()
+            online(function()
                 local ok, err = Api.post("/api/articles/" .. a.id .. "/archive", { archived = not a.archived })
                 if not ok then notify(err) return end
                 notify(a.archived and "Moved back to Saved" or "Archived")
@@ -1306,7 +1395,7 @@ function View:libraryMenu(a)
     else
         buttons[#buttons + 1] = { { text = "Save to the Library", callback = function()
             close()
-            NetworkMgr:runWhenConnected(function()
+            online(function()
                 local ok, err = Api.post("/api/articles/" .. a.id .. "/save")
                 if not ok then notify(err) return end
                 notify("Saved. The snapshot goes to Zotero in the background.")
@@ -1321,18 +1410,18 @@ function View:libraryMenu(a)
             UIManager:show(ConfirmBox:new{
                 text = "Remove from the Library here? The Zotero item stays.",
                 ok_text = "Remove",
-                ok_callback = function()
-                    NetworkMgr:runWhenConnected(function()
+                ok_callback = Guard.wrap("removing from the Library", function()
+                    online(function()
                         local ok, err = Api.post("/api/articles/" .. a.id .. "/unsave")
                         if not ok then notify(err) return end
                         notify("Removed from the Library here. The Zotero item stays.")
                         after()
                     end)
-                end,
+                end),
             })
         end } }
     end
-    dialog = ButtonDialog:new{ title = a.title or a.url, title_align = "left", buttons = buttons }
+    dialog = ButtonDialog:new{ title = a.title or a.url, title_align = "left", buttons = Guard.buttons(buttons) }
     UIManager:show(dialog)
 end
 
@@ -1342,7 +1431,7 @@ function View:tagsDialog(a, after)
         title = "Tags",
         description = (a.title or "") .. "\n\nSeparate tags with commas. They go onto the article's item in Zotero.",
         input = table.concat(a.tags or {}, ", "),
-        buttons = { {
+        buttons = Guard.buttons({ {
             { text = "Cancel", id = "close", callback = function() UIManager:close(dialog) end },
             { text = "Save", is_enter_default = true, callback = function()
                 local tags = {}
@@ -1351,7 +1440,7 @@ function View:tagsDialog(a, after)
                     if t ~= "" then tags[#tags + 1] = t end
                 end
                 UIManager:close(dialog)
-                NetworkMgr:runWhenConnected(function()
+                online(function()
                     local ok, r = Api.put("/api/articles/" .. a.id .. "/tags", { tags = #tags > 0 and tags or require("rapidjson").array({}) })
                     if not ok then notify(r) return end
                     a.tags = r.tags
@@ -1359,7 +1448,7 @@ function View:tagsDialog(a, after)
                     if after then after() end
                 end)
             end },
-        } },
+        } }),
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
@@ -1375,7 +1464,7 @@ function View:versionsMenu(it)
             self:openItem(v)
         end } }
     end
-    dialog = ButtonDialog:new{ title = "The same story", title_align = "left", buttons = buttons }
+    dialog = ButtonDialog:new{ title = "The same story", title_align = "left", buttons = Guard.buttons(buttons) }
     UIManager:show(dialog)
 end
 
@@ -1410,7 +1499,7 @@ function View:librarySearch()
     dialog = InputDialog:new{
         title = State.library.filter == "history" and "Search what you opened" or "Search titles, tags, publications",
         input = State.library.query or "",
-        buttons = { {
+        buttons = Guard.buttons({ {
             { text = "Clear", callback = function()
                 UIManager:close(dialog)
                 State.library.query = ""
@@ -1421,7 +1510,7 @@ function View:librarySearch()
                 UIManager:close(dialog)
                 self:reload()
             end },
-        } },
+        } }),
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
@@ -1433,7 +1522,7 @@ function View:saveLinkDialog()
         title = "Save a link",
         input_hint = "https://…",
         description = "The page opens in the reader and is saved to your Library.",
-        buttons = { {
+        buttons = Guard.buttons({ {
             { text = "Cancel", id = "close", callback = function() UIManager:close(dialog) end },
             { text = "Open", is_enter_default = true, callback = function()
                 local url = U.trim(dialog:getInputText())
@@ -1441,7 +1530,7 @@ function View:saveLinkDialog()
                 if not url:match("^https?://") then notify("Enter a full web address") return end
                 self:openArticle({ url = url, save = true }, url)
             end },
-        } },
+        } }),
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
@@ -1452,14 +1541,14 @@ function View:addSourceDialog()
     dialog = InputDialog:new{
         title = "Add a source",
         input_hint = "Site or feed address",
-        buttons = { {
+        buttons = Guard.buttons({ {
             { text = "Cancel", id = "close", callback = function() UIManager:close(dialog) end },
             { text = "Add", is_enter_default = true, callback = function()
                 local url = U.trim(dialog:getInputText())
                 UIManager:close(dialog)
                 if url == "" then return end
                 if not url:match("^https?://") then url = "https://" .. url end
-                NetworkMgr:runWhenConnected(function()
+                online(function()
                     local msg = InfoMessage:new{ text = "Adding " .. url .. "…" }
                     UIManager:show(msg)
                     UIManager:forceRePaint()
@@ -1471,7 +1560,7 @@ function View:addSourceDialog()
                     if State.tab == "sources" then self:reload() end
                 end)
             end },
-        } },
+        } }),
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
@@ -1490,7 +1579,7 @@ function View.show()
     local v = View:new{}
     UIManager:show(v, "flashui")
     -- what is still to load and to send, once the view is on the screen
-    UIManager:nextTick(function()
+    UIManager:nextTick(Guard.wrap("opening the News Reader", function()
         if View.instance ~= v then return end
         if not Api.signedIn() then
             v:ensureLoaded(false)   -- (says what is missing)
@@ -1498,7 +1587,7 @@ function View.show()
             if View.openSignIn then View.openSignIn() end
             return
         end
-        NetworkMgr:runWhenConnected(function()
+        online(function()
             Sync.flush()
             if not State.server then v:loadServerState() end
         end)
@@ -1507,7 +1596,7 @@ function View.show()
             v:ensureLoaded(false)
             v:rebuild("ui")
         end
-    end)
+    end))
     return v
 end
 
