@@ -46,6 +46,29 @@ function Store.server()
     return (s:gsub("/+$", ""))
 end
 
+-- ---- caches (the last Home for offline use, which feed item became which article): a file of their own,
+-- so a change of setting does not rewrite them and they do not slow down the settings
+
+local cache
+local function c()
+    if not cache then
+        ensure(Store.root)
+        cache = LuaSettings:open(Store.root .. "/cache.lua")
+    end
+    return cache
+end
+
+function Store.cacheGet(key, default)
+    local v = c():readSetting(key)
+    if v == nil then return default end
+    return v
+end
+
+function Store.cacheSet(key, value)
+    if value == nil then c():delSetting(key) else c():saveSetting(key, value) end
+    c():flush()
+end
+
 -- ---- the queue: changes made here that the server has not had yet (offline, or the reader closed quickly)
 
 local queue

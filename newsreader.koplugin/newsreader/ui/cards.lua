@@ -111,12 +111,13 @@ local function picLabel(feed, time, front, max_w)
     }
 end
 
---- A picture across the top of a card, with its source on a label over it.
-local function topPicture(it, inner_w, opened)
-    local pic_h = math.floor(inner_w * 9 / 16)
+--- A picture across the top of a card, with its source on a label over it. (2:1 rather than the phone's
+--- 16:9: in grey a picture tells less, and a page holds more.) square = no rounded corners (inside a card).
+local function topPicture(it, inner_w, opened, square)
+    local pic_h = math.floor(inner_w / 2)
     local pic = W.Picture:new{
         path = it.image, width = inner_w, height = pic_h,
-        radius = S(T.size.radius) - BORDER, corners = "top", dim = opened,
+        radius = square and 0 or (S(T.size.radius) - BORDER), corners = "top", dim = opened,
     }
     local label = picLabel(it.feed, it.publishedAt, it.front, inner_w - S(28))
     label.overlap_offset = { S(14), S(14) }
@@ -149,14 +150,14 @@ function Cards.hero(it, width, ctx)
     return W.Tappable:new{ card, on_tap = function() ctx.openItem(it) end, on_hold = function() ctx.itemMenu(it, it.feed) end }
 end
 
-function Cards.thumb(it, width, ctx)
+function Cards.thumb(it, width, ctx, compact)
     local inner_w = width - 2 * BORDER - S(36)
     local opened = it.opened
-    local thumb = S(T.size.thumb)
+    local thumb = S(compact and 76 or T.size.thumb)
     local pic = W.Picture:new{ path = (it.thumb and it.thumb ~= "") and it.thumb or it.image, width = thumb, height = thumb, radius = S(12), dim = opened }
     local side_w = inner_w - thumb - S(14)
     local duo
-    if it.summary and it.summary ~= "" then
+    if it.summary and it.summary ~= "" and not compact then
         -- the headline across the card, the picture beside the preview lines under it
         duo = W.column({
             titleW(it.title, inner_w, opened),
@@ -192,96 +193,108 @@ function Cards.text(it, width, ctx)
     return W.Tappable:new{ card, on_tap = function() ctx.openItem(it) end, on_hold = function() ctx.itemMenu(it, it.feed) end }
 end
 
---- Several pieces of one prolific source in one card.
-function Cards.bundle(block, width, ctx)
+--[[--
+Several pieces of one prolific source: its head and one part per piece. Each part is built for the inner
+width of the card; the view sets them as rows of one framed list, so the card can go on over a page break.
+]]
+function Cards.bundleParts(block, ctx)
     local f = block.feed or {}
-    local inner_w = width - 2 * BORDER
-    local text_w = inner_w - S(36)
-    local site = U.hostOf(f.site)
-    local name = f.title or ""
-    local site_part = ""
-    if site ~= "" and not name:lower():find(site:match("^[^.]+") or "", 1, true) then site_part = "  –  " .. site end
-    local head = W.Tappable:new{
-        pad(W.row({ W.sourceIcon(f, T.size.src_icon), W.hspace(S(9)),
-            W.text(name, T.size.src, { bold = true, max_width = text_w - S(35) - (site_part ~= "" and S(120) or 0) }),
-            site_part ~= "" and W.text(site_part, T.size.src, { bold = true, color = C.ink3, max_width = S(120) }) or nil,
-        }), 15, 18, 13, 18),
-        on_hold = function() ctx.itemMenu(nil, f) end,
-        flash = false,
-    }
-    local parts = { head }
-    for _, it in ipairs(block.items or {}) do
-        it.feed = it.feed or f
-        local opened = it.opened
-        local img = S(T.size.bundle_img)
-        local has_pic = it.thumb and it.thumb ~= ""
-        local tw = has_pic and (text_w - img - S(14)) or text_w
-        local meta = U.timeLabel(it.publishedAt)
-        local fl = frontLabel(it.front)
-        local rest = ""
-        if fl then rest = rest .. "  ·  " .. fl end
-        if it.summary and it.summary ~= "" and not has_pic then rest = rest .. "  ·  " .. U.oneLine(it.summary) end
-        local col = W.column({
-            W.para(it.title, T.size.bundle_title, tw, { bold = true, color = opened and C.ink2 or C.ink, max_lines = 3, line_height = 1.27 }),
-            W.vspace(S(4)),
-            W.para(ptfBold(meta, rest), T.size.bundle_meta, tw, { color = opened and C.ink3 or C.ink2, max_lines = 3, line_height = 1.38 }),
-            alsoLine(it, tw),
-        })
-        local pic
-        if has_pic then
-            pic = W.Picture:new{ path = it.thumb, width = img, height = img, radius = S(12), dim = opened }
-        end
-        parts[#parts + 1] = W.hline(inner_w, C.rule)
-        parts[#parts + 1] = W.Tappable:new{
-            pad(W.row({ col, pic and W.hspace(S(14)) or nil, pic }, "top"), 15, 18, 15, 18),
-            on_tap = function() ctx.openItem(it) end,
-            on_hold = function() ctx.itemMenu(it, f) end,
+    local parts = {}
+    parts[1] = function(inner_w)
+        local text_w = inner_w - S(36)
+        local site = U.hostOf(f.site)
+        local name = f.title or ""
+        local site_part = ""
+        if site ~= "" and not name:lower():find(site:match("^[^.]+") or "", 1, true) then site_part = "  –  " .. site end
+        return W.Tappable:new{
+            pad(W.row({ W.sourceIcon(f, T.size.src_icon), W.hspace(S(9)),
+                W.text(name, T.size.src, { bold = true, max_width = text_w - S(35) - (site_part ~= "" and S(120) or 0) }),
+                site_part ~= "" and W.text(site_part, T.size.src, { bold = true, color = C.ink3, max_width = S(120) }) or nil,
+            }), 15, 18, 13, 18),
+            on_hold = function() ctx.itemMenu(nil, f) end,
+            flash = false,
         }
     end
-    return frame(W.column(parts))
+    for _, it in ipairs(block.items or {}) do
+        it.feed = it.feed or f
+        parts[#parts + 1] = function(inner_w)
+            local text_w = inner_w - S(36)
+            local opened = it.opened
+            local img = S(T.size.bundle_img)
+            local has_pic = it.thumb and it.thumb ~= ""
+            local tw = has_pic and (text_w - img - S(14)) or text_w
+            local meta = U.timeLabel(it.publishedAt)
+            local fl = frontLabel(it.front)
+            local rest = ""
+            if fl then rest = rest .. "  ·  " .. fl end
+            if it.summary and it.summary ~= "" and not has_pic then rest = rest .. "  ·  " .. U.oneLine(it.summary) end
+            local col = W.column({
+                W.para(it.title, T.size.bundle_title, tw, { bold = true, color = opened and C.ink2 or C.ink, max_lines = 3, line_height = 1.27 }),
+                W.vspace(S(4)),
+                W.para(ptfBold(meta, rest), T.size.bundle_meta, tw, { color = opened and C.ink3 or C.ink2, max_lines = 3, line_height = 1.38 }),
+                alsoLine(it, tw),
+            })
+            local pic
+            if has_pic then
+                pic = W.Picture:new{ path = it.thumb, width = img, height = img, radius = S(12), dim = opened }
+            end
+            return W.Tappable:new{
+                pad(W.row({ col, pic and W.hspace(S(14)) or nil, pic }, "top"), 15, 18, 15, 18),
+                on_tap = function() ctx.openItem(it) end,
+                on_hold = function() ctx.itemMenu(it, f) end,
+            }
+        end
+    end
+    return parts
 end
 
---- A story several sources tell: the lead version, and the others under it.
-function Cards.story(block, width, ctx)
+--- A story several sources tell: its head, the lead version, and the others under it (as parts, see above).
+function Cards.storyParts(block, ctx)
     local it = block.item
-    local inner_w = width - 2 * BORDER
-    local text_w = inner_w - S(36)
-    local opened = it.opened
-    local head = pad(W.row({ W.icon("stack", 18), W.hspace(S(7)),
-        W.text(string.format("Told by %d of your sources", block.sources or 2), 14, { bold = true, color = C.ink2, max_width = text_w - S(25) }) }), 14, 18, 12, 18)
-    local parts = { head }
-    local lead = {}
-    local ex = excerptW(it.summary, text_w, opened, 3)
-    if it.image and it.image ~= "" then
-        local top = topPicture(it, inner_w, opened)
-        lead[#lead + 1] = top
-        lead[#lead + 1] = pad(W.column({ titleW(it.title, text_w, opened), ex and W.vspace(S(6)) or nil, ex }), 13, 18, 14, 18)
-    else
-        lead[#lead + 1] = pad(W.column({ srcLine(it.feed, it.publishedAt, text_w, { front = it.front, dim = opened }), W.vspace(S(12)),
-            titleW(it.title, text_w, opened), ex and W.vspace(S(6)) or nil, ex }), 0, 18, 14, 18)
+    local parts = {}
+    parts[1] = function(inner_w)
+        local text_w = inner_w - S(36)
+        return pad(W.row({ W.icon("stack", 18), W.hspace(S(7)),
+            W.text(string.format("Told by %d of your sources", block.sources or (#(it.also or {}) + 1)), 14, { bold = true, color = C.ink2, max_width = text_w - S(25) }) }), 14, 18, 12, 18)
     end
-    parts[#parts + 1] = W.Tappable:new{ W.column(lead), on_tap = function() ctx.openItem(it) end, on_hold = function() ctx.itemMenu(it, it.feed) end }
+    parts[2] = function(inner_w)
+        local text_w = inner_w - S(36)
+        local opened = it.opened
+        local lead = {}
+        local ex = excerptW(it.summary, text_w, opened, 3)
+        if it.image and it.image ~= "" then
+            lead[#lead + 1] = topPicture(it, inner_w, opened, true)
+            lead[#lead + 1] = pad(W.column({ titleW(it.title, text_w, opened), ex and W.vspace(S(6)) or nil, ex }), 13, 18, 14, 18)
+        else
+            lead[#lead + 1] = pad(W.column({ srcLine(it.feed, it.publishedAt, text_w, { front = it.front, dim = opened }), W.vspace(S(12)),
+                titleW(it.title, text_w, opened), ex and W.vspace(S(6)) or nil, ex }), 14, 18, 14, 18)
+        end
+        return W.Tappable:new{ W.column(lead), on_tap = function() ctx.openItem(it) end, on_hold = function() ctx.itemMenu(it, it.feed) end }
+    end
     local also = it.also or {}
     for i = 1, math.min(4, #also) do
         local v = also[i]
-        local tl = W.text(U.timeLabel(v.publishedAt), 13, { color = C.ink2 })
-        local tw = text_w - S(20) - S(10) - tl:getSize().w - S(10)
-        parts[#parts + 1] = W.hline(inner_w, C.rule)
-        parts[#parts + 1] = W.Tappable:new{
-            pad(W.row({ W.sourceIcon(v.feed, 20), W.hspace(S(10)),
-                W.para(v.title, 15, tw, { bold = true, color = v.opened and C.ink2 or C.ink, max_lines = 2, line_height = 1.25 }),
-                W.hspace(S(10)), tl }, "center"), 11, 18, 11, 18),
-            on_tap = function() ctx.openItem(v) end,
-        }
+        parts[#parts + 1] = function(inner_w)
+            local text_w = inner_w - S(36)
+            local tl = W.text(U.timeLabel(v.publishedAt), 13, { color = C.ink2 })
+            local tw = text_w - S(20) - S(10) - tl:getSize().w - S(10)
+            return W.Tappable:new{
+                pad(W.row({ W.sourceIcon(v.feed, 20), W.hspace(S(10)),
+                    W.para(v.title, 15, tw, { bold = true, color = v.opened and C.ink2 or C.ink, max_lines = 2, line_height = 1.25 }),
+                    W.hspace(S(10)), tl }, "center"), 11, 18, 11, 18),
+                on_tap = function() ctx.openItem(v) end,
+            }
+        end
     end
     if #also > 4 then
-        parts[#parts + 1] = W.hline(inner_w, C.rule)
-        parts[#parts + 1] = W.Tappable:new{
-            pad(W.text(string.format("%d more", #also - 4), 14, { bold = true, color = C.ink2 }), 11, 18, 12, 18),
-            on_tap = function() ctx.showVersions(it) end,
-        }
+        parts[#parts + 1] = function()
+            return W.Tappable:new{
+                pad(W.text(string.format("%d more", #also - 4), 14, { bold = true, color = C.ink2 }), 11, 18, 12, 18),
+                on_tap = function() ctx.showVersions(it) end,
+            }
+        end
     end
-    return frame(W.column(parts))
+    return parts
 end
 
 --- A saved article coming back up: tinted, with a cross to hide it.
@@ -321,9 +334,24 @@ function Cards.block(block, width, ctx)
         if (not block.item.thumb or block.item.thumb == "") and (not block.item.image or block.item.image == "") then return Cards.text(block.item, width, ctx) end
         return Cards.thumb(block.item, width, ctx)
     elseif t == "text" then return Cards.text(block.item, width, ctx)
-    elseif t == "bundle" then return Cards.bundle(block, width, ctx)
-    elseif t == "story" then return Cards.story(block, width, ctx)
     elseif t == "reading" then return Cards.reading(block, width, ctx)
+    end
+end
+
+--[[--
+The compact form of a card, for the end of a page where the full one does not fit (e-ink pages are turned,
+not scrolled: a page ending in a large empty space reads as the end of the feed). A lead card becomes a
+picture card, a picture card loses its preview lines.
+@return function(block, width, ctx) or nil
+]]
+function Cards.compactFor(block)
+    local it = block.item
+    if not it then return nil end
+    local has_pic = (it.thumb and it.thumb ~= "") or (it.image and it.image ~= "")
+    if block.type == "hero" and has_pic then
+        return function(b, w, ctx) return Cards.thumb(b.item, w, ctx, true) end
+    elseif block.type == "thumb" and has_pic and it.summary and it.summary ~= "" then
+        return function(b, w, ctx) return Cards.thumb(b.item, w, ctx, true) end
     end
 end
 

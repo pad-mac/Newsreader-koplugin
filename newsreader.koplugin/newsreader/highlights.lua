@@ -16,7 +16,8 @@ local HL = {}
 
 -- Zotero's colours (the server's) and KOReader's: the nearest one each way
 local TO_SERVER = { red = "red", orange = "orange", yellow = "yellow", green = "green", olive = "green",
-    cyan = "blue", blue = "blue", purple = "purple", gray = "gray" }
+    cyan = "blue", blue = "blue", purple = "purple",
+    gray = "yellow" }   -- KOReader's default on a black-and-white screen: Zotero's default colour
 local TO_KO = { yellow = "yellow", red = "red", green = "green", blue = "blue", purple = "purple",
     magenta = "purple", orange = "orange", gray = "gray" }
 HL.TO_SERVER, HL.TO_KO = TO_SERVER, TO_KO

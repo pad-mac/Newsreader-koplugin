@@ -185,7 +185,7 @@ function Screens.home.load(view, fresh)
     st.blocks = r.blocks or {}
     st.next = r.next
     st.page = 1
-    Store.set("home_cache", { blocks = st.blocks, at = os.time() })
+    Store.cacheSet("home_cache", { blocks = st.blocks, at = os.time() })
     return true
 end
 function Screens.home.more()
@@ -202,9 +202,17 @@ function Screens.home.entries(view)
     local out = {}
     local dismissed = {}
     for _, id in ipairs(Store.get("dismissed", {})) do dismissed[id] = true end
-    for _, b in ipairs(st.blocks or {}) do
-        if not (b.type == "reading" and b.article and dismissed[b.article.id]) then
-            out[#out + 1] = { kind = "card", ids = blockIds(b), build = function(w) return Cards.block(b, w, view.ctx) end }
+    for n, b in ipairs(st.blocks or {}) do
+        if b.type == "bundle" or b.type == "story" then
+            -- a card of several parts: rows of one framed list, so it can go on over a page break
+            local parts = b.type == "bundle" and Cards.bundleParts(b, view.ctx) or Cards.storyParts(b, view.ctx)
+            local ids = blockIds(b)
+            for k, build in ipairs(parts) do
+                out[#out + 1] = { kind = "row", group = "block" .. n, build = build, keep_with_next = k == 1, ids = k == 1 and ids or nil }
+            end
+        elseif not (b.type == "reading" and b.article and dismissed[b.article.id]) then
+            out[#out + 1] = { kind = "card", ids = blockIds(b), build = function(w) return Cards.block(b, w, view.ctx) end,
+                compact = Cards.compactFor(b) and function(w) return Cards.compactFor(b)(b, w, view.ctx) end or nil }
         end
     end
     if #out == 0 then
@@ -329,9 +337,11 @@ function Screens.edition.entries(view, modes)
     end
     for si, sct in ipairs(sections) do
         out[#out + 1] = headEntry(sct.title or "")
-        for _, it in ipairs(sct.items or {}) do
+        for n, it in ipairs(sct.items or {}) do
             if sct.key == "top" then
-                out[#out + 1] = { kind = "card", ids = blockIds({ item = it }), build = function(w) return Cards.story({ item = it, sources = it.sources }, w, view.ctx) end }
+                for k, build in ipairs(Cards.storyParts({ item = it, sources = it.sources }, view.ctx)) do
+                    out[#out + 1] = { kind = "row", group = "top" .. n, build = build, keep_with_next = k == 1 }
+                end
             else
                 out[#out + 1] = { kind = "row", group = "ed" .. si, build = function(w) return Cards.itemRow(it, w, view.ctx, { summary = true }) end }
             end
@@ -676,13 +686,16 @@ function View:buildEntries()
     self.pages = {}
 end
 
-local function entryHeight(e, width)
-    if not e.h then
-        local w = e.build(e.kind == "row" and (width - 2 * S(T.size.border)) or width)
-        e.h = w:getSize().h
+--- An entry's height (measured once), in its full or its compact form.
+local function entryHeight(e, width, compact)
+    local key = compact and "hc" or "h"
+    if not e[key] then
+        local build = compact and e.compact or e.build
+        local w = build(e.kind == "row" and (width - 2 * S(T.size.border)) or width)
+        e[key] = w:getSize().h
         w:free()
     end
-    return e.h
+    return e[key]
 end
 
 --- Work out where pages begin and end, up to page n (asking the server for more when the list runs out).
@@ -712,28 +725,40 @@ function View:paginate(n)
         local y = 0
         local last = start - 1
         local prev
+        local compact = {}
+        local function addFor(e, h)
+            if e.kind == "row" and prev and prev.kind == "row" and prev.group == e.group then
+                return S(1) + h                               -- a hairline inside the list
+            elseif e.kind == "row" then
+                return (prev and gap or 0) + 2 * border + h   -- a new framed list
+            elseif e.kind == "head" then
+                return (prev and gap + S(8) or 0) + h
+            end
+            return (prev and gap or 0) + h
+        end
         for i = start, #self.entries do
             local e = self.entries[i]
-            local h = entryHeight(e, width)
-            local add
-            if e.kind == "row" and prev and prev.kind == "row" and prev.group == e.group then
-                add = S(1) + h                               -- a hairline inside the list
-            elseif e.kind == "row" then
-                add = (prev and gap or 0) + 2 * border + h   -- a new framed list
-            elseif e.kind == "head" then
-                add = (prev and gap + S(8) or 0) + h
-            else
-                add = (prev and gap or 0) + h
+            local add = addFor(e, entryHeight(e, width))
+            -- a card that does not fit in what is left of the page: its compact form, when that fits
+            if y + add > avail and i > start and e.compact then
+                local add2 = addFor(e, entryHeight(e, width, true))
+                if y + add2 <= avail then
+                    add = add2
+                    compact[i] = true
+                end
             end
             if y + add > avail and i > start then break end
             y = y + add
             last = i
             prev = e
         end
-        -- a heading never ends a page
-        if last > start and self.entries[last].kind == "head" then last = last - 1 end
+        -- a heading (or the head of a card continued in rows) never ends a page
+        while last > start and (self.entries[last].kind == "head" or self.entries[last].keep_with_next) do
+            compact[last] = nil
+            last = last - 1
+        end
         if last < start then break end
-        table.insert(self.pages, { first = start, last = last })
+        table.insert(self.pages, { first = start, last = last, compact = compact })
     end
 end
 
@@ -770,7 +795,8 @@ function View:pageWidget(p)
         else
             closeList()
             if not first then table.insert(col, W.vspace(e.kind == "head" and (gap + S(8)) or gap)) end
-            table.insert(col, e.build(width))
+            local build = (page.compact and page.compact[i] and e.compact) or e.build
+            table.insert(col, build(width))
         end
         first = false
     end
@@ -805,21 +831,21 @@ function View:headWidget(page)
     end
     local max_t = w - rw - lw - S(16)
     local title, sub = scr.title(st), scr.subtitle and scr.subtitle(st)
-    local block
-    if page == 1 then
-        local big = (scr.back and scr.back(st)) and 22 or T.size.h1
-        block = W.column({
-            W.text(title, big, { bold = true, max_width = max_t }),
-            (sub and sub ~= "") and W.vspace(S(4)) or nil,
-            (sub and sub ~= "") and W.text(sub, T.size.sub, { color = C.ink2, max_width = max_t }) or nil,
-        })
-    else
-        block = W.text(title, 18, { bold = true, max_width = max_t })
-    end
-    left[#left + 1] = block
+    local size = page > 1 and 18 or ((scr.back and scr.back(st)) and 22 or T.size.h1)
+    left[#left + 1] = W.text(title, size, { bold = true, max_width = max_t })
+    -- the buttons are centred on the title's line; the subtitle goes under the title
     local lrow = W.row(left, "center")
     local fill = w - lrow:getSize().w - rw
-    return Cards.pad(W.row({ lrow, W.hspace(math.max(0, fill)), right }, "center"), page == 1 and 14 or 6, 0, page == 1 and 14 or 8, 0)
+    local top = W.row({ lrow, W.hspace(math.max(0, fill)), right }, "center")
+    local block = top
+    if page == 1 and sub and sub ~= "" then
+        block = W.column({
+            top,
+            W.vspace(S(2)),
+            W.row({ W.hspace(lw), W.text(sub, T.size.sub, { color = C.ink2, max_width = w - lw }) }),
+        })
+    end
+    return Cards.pad(block, page == 1 and 14 or 6, 0, page == 1 and 14 or 8, 0)
 end
 
 function View:pageLine(p)
@@ -962,7 +988,7 @@ function View:ensureLoaded(fresh)
     local scr, st = self:current()
     if st.loaded and not fresh then return end
     if not Api.signedIn() then
-        st.error = "Sign in to your News Reader: Sources → gear, or the main menu → News Reader."
+        st.error = "Sign in to your News Reader: the gear on Sources, or News Reader in KOReader's menu."
         return
     end
     NetworkMgr:runWhenConnected(function()
@@ -975,7 +1001,7 @@ function View:ensureLoaded(fresh)
             if err and tostring(err):find("Sign in") then Store.set("session", nil) end
             -- Home without a connection: the feed as it was last fetched
             if State.tab == "home" and #State.stack == 0 and not st.blocks then
-                local cache = Store.get("home_cache")
+                local cache = Store.cacheGet("home_cache")
                 if cache and cache.blocks then
                     st.blocks = cache.blocks
                     st.loaded = true
@@ -1467,6 +1493,7 @@ function View.show()
     UIManager:nextTick(function()
         if View.instance ~= v then return end
         if not Api.signedIn() then
+            v:ensureLoaded(false)   -- (says what is missing)
             v:rebuild("ui")
             if View.openSignIn then View.openSignIn() end
             return

@@ -40,18 +40,18 @@ end
 
 -- items of the feeds and the articles they became (to open a piece offline that was opened before)
 function Article.forItem(item_id)
-    local map = Store.get("item_articles", {})
+    local map = Store.cacheGet("item_articles", {})
     return map[tostring(item_id)]
 end
 local function rememberItem(item_id, article_id)
     if not item_id or not article_id then return end
-    local map = Store.get("item_articles", {})
+    local map = Store.cacheGet("item_articles", {})
     map[tostring(item_id)] = article_id
     -- keep the newest few thousand
     local n = 0
     for _ in pairs(map) do n = n + 1 end
     if n > 3000 then map = { [tostring(item_id)] = article_id } end
-    Store.set("item_articles", map)
+    Store.cacheSet("item_articles", map)
 end
 
 local function esc(s)
@@ -165,7 +165,7 @@ html, body { margin: 0; padding: 0; }
 body { text-align: left; }
 .nr-notice { font-family: "Noto Sans", sans-serif; font-size: 0.74em; line-height: 1.45; padding: 0.7em 0.9em; border: 1px solid #888; border-radius: 0.6em; margin: 0 0 1.6em 0; text-indent: 0; }
 .nr-notice b { display: block; }
-h1.nr-title { font-family: "Noto Sans", sans-serif; font-size: 1.62em; line-height: 1.12; font-weight: bold; margin: 0 0 0.5em 0; text-align: left; hyphens: auto; page-break-after: avoid; }
+h1.nr-title { font-family: "Noto Sans", sans-serif; font-size: 1.62em; line-height: 1.12; font-weight: bold; margin: 0 0 0.5em 0; text-align: left; hyphens: none; page-break-after: avoid; }
 .nr-meta { margin: 0 0 1.4em 0; page-break-inside: avoid; }
 img.nr-icon { float: right; width: 2.2em; height: 2.2em; margin: 0.1em 0 0.3em 0.9em; }
 p.nr-dateline { font-family: "Noto Sans", sans-serif; font-size: 0.8em; font-weight: bold; line-height: 1.35; margin: 0 0 0.28em 0; text-indent: 0; text-align: left; }
@@ -191,6 +191,15 @@ p.nr-byline { font-size: 0.9em; font-weight: bold; color: #555555; line-height: 
 .nr-end { margin: 2.6em auto 0 auto; width: 3em; height: 0; border-top: 3px solid #bbbbbb; }
 ]]
 
+--- The article's file: its head and body as written, around the current stylesheet.
+function Article.wrap(dir, file)
+    local head = util.readFromFile(dir .. "/head.part", "rb")
+    local body = util.readFromFile(dir .. "/body.part", "rb")
+    if not head or not body then return false end
+    local doc = "<!DOCTYPE html>\n" .. head .. "<style>\n" .. CSS .. "</style>\n</head>\n<body>\n" .. body .. "</body>\n</html>\n"
+    return util.writeToFile(doc, file, true)
+end
+
 --[[--
 Write the article that the server answered with (its JSON) to the device. Runs in a child process: it may
 take a while for many pictures, and the screen stays usable meanwhile.
@@ -211,6 +220,9 @@ function Article.write(a)
     local name = meta:readSetting("file")
     local file = name and (dir .. "/" .. name)
     local same = file and meta:readSetting("hash") == hash and lfs.attributes(file, "mode") == "file"
+    -- the same text, another stylesheet (a new version of the plugin): only the style is put anew around it
+    -- (KOReader's positions in the text still hold)
+    if same and meta:readSetting("css") ~= md5(CSS) and not Article.wrap(dir, file) then same = false end
     if not same then
         -- the text changed (or this is the first time): the old pictures and the file go
         for f in lfs.dir(dir) do
@@ -238,12 +250,12 @@ function Article.write(a)
                 .. "</div>\n"
         end
         local lang = (a.lang and a.lang ~= "") and a.lang:gsub("_", "-") or "en"
-        local doc = table.concat({
-            "<!DOCTYPE html>\n",
+        local head = table.concat({
             '<html lang="', esc(lang), '">\n<head>\n<meta charset="utf-8"/>\n',
             "<title>", esc(a.title ~= "" and a.title or site), "</title>\n",
             '<meta name="author" content="', esc(table.concat(by, " · ")), '"/>\n',
-            "<style>\n", CSS, "</style>\n</head>\n<body>\n",
+        })
+        local body = table.concat({
             notice,
             '<h1 class="nr-title">', esc(a.title), "</h1>\n",
             '<div class="nr-meta">', icon,
@@ -251,17 +263,19 @@ function Article.write(a)
             '<p class="nr-byline">', esc(table.concat(by, " · ")), "</p></div>\n",
             '<div class="nr-content">\n', content, "\n</div>\n",
             '<div class="nr-end"></div>\n',
-            "</body>\n</html>\n",
         })
+        -- kept apart, so a new stylesheet (a new version of the plugin) can be put around it without fetching again
+        util.writeToFile(head, dir .. "/head.part", true)
+        util.writeToFile(body, dir .. "/body.part", true)
         name = name or (slug(a.title) .. ".html")
         file = dir .. "/" .. name
-        local ok = util.writeToFile(doc, file, true)
-        if not ok then return nil, "The article could not be written to the device" end
+        if not Article.wrap(dir, file) then return nil, "The article could not be written to the device" end
         meta:saveSetting("hash", hash)
         meta:saveSetting("file", name)
         -- the text changed under highlights made on an older copy: KOReader's positions in it no longer hold
         meta:saveSetting("rebuilt", true)
     end
+    meta:saveSetting("css", md5(CSS))
     meta:saveSetting("id", a.id)
     meta:saveSetting("article", {
         id = a.id, url = a.url, finalUrl = a.finalUrl, title = a.title, site = a.site, byline = a.byline,
